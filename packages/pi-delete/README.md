@@ -67,7 +67,8 @@ The active session is never deleted — not when the cursor is on it, and not wh
 ### Batch mode
 
 Press **`ctrl+x`** in `/resume` to mark several sessions. Batch mode starts with the picker's
-scope, sort, name filter, search query, and cursor.
+scope, sort, name filter, search query, and cursor: the same sessions, in the same order, with the
+same row highlighted.
 
 - **↑/↓** and **PgUp/PgDn** move the cursor; **`g`/`G`** jump to the first/last visible row.
 - **Space** toggles one row. **`t`** toggles that row and its visible descendants: if any
@@ -83,14 +84,18 @@ scope, sort, name filter, search query, and cursor.
 
 The active session is never marked or deleted by Batch mode, and its tasks stay on disk.
 
-Press **`/`** to edit the search. Use fuzzy terms, a `"quoted phrase"`, or a case-insensitive
-`re:<pattern>`. **Enter** or **Esc** returns to the list and keeps the edited query. In the list,
-**Tab** switches between Current Folder and All Folders, **`n`** cycles All/Unnamed/Named,
-**`o`** cycles Any age/older than 7 days/older than 30 days, and **`m`** limits the list to
-sessions with at most two messages. **`s`** cycles Threaded/Recent/Fuzzy and **`p`** toggles paths.
-With an active search, Recent keeps matches newest-first; Fuzzy and Threaded rank them by match
-score, breaking ties by recency. The controls compose. Marks survive every filter and scope
-change; the heading counts any marked sessions hidden from the list.
+Press **`/`** to edit the search. Batch searches with the running Pi's own search, so fuzzy terms,
+a `"quoted phrase"` and a case-insensitive `re:<pattern>` match — and rank — exactly what they
+match in the picker behind it, on every supported host. An edited query also moves the cursor the
+way the host's own search box moves it, while marks stay where they are. **Enter** or **Esc**
+returns to the list and keeps the edited query. In the list, **Tab** switches between Current
+Folder and All Folders, **`n`** cycles All/Unnamed/Named, **`o`** cycles Any age/older than 7
+days/older than 30 days, and **`m`** limits the list to sessions with at most two messages.
+**`s`** cycles Threaded/Recent/Fuzzy and **`p`** toggles paths. Batch's own filters narrow the
+candidates first; the host then lists and orders what is left — the threaded tree included, so a
+session the picker hides, such as one parented to itself, is neither listed nor marked. The
+controls compose. Marks survive every filter and scope change; the heading counts any marked
+sessions hidden from the list.
 
 Press **`d`** or **Enter** to review the selection. The review counts listed sessions and hidden
 `<session>/tasks/` transcripts separately and puts red named session warnings at the top. Each
@@ -158,7 +163,7 @@ npm --workspace @allenyolk/pi-delete run check
 
 Tests cover descendant collection (including cycles in `parentSessionPath`), the rule that keeps the active session out of a cascade, and the trash/unlink/report path. The repository's `test/` checks drive `/delete`, the cascade, cancellation and the picker's active-session rule through a real TUI in a PTY, with `@allenyolk/pi-minimal-display` loaded alongside.
 
-`npm --workspace @allenyolk/pi-delete run sandbox` builds a throwaway profile with a four-session tree and prints the commands to open Pi against it, so the interactive flow can be exercised by hand without touching real sessions. The repository PTY checks also exercise Batch mode with the collection host, the package's pinned host, and Pi 1.6.0.
+`npm --workspace @allenyolk/pi-delete run sandbox` builds a throwaway profile with a four-session tree and prints the commands to open Pi against it, so the interactive flow can be exercised by hand without touching real sessions. The repository PTY checks also exercise Batch mode with the collection host, the package's pinned host, and the host `pi-minimal-display` pins.
 
 `test/keyprobe.py` prints what a terminal actually sends for a key, which is how keybinding questions get settled rather than guessed.
 

@@ -2,6 +2,7 @@ import { rawKeyHint, SessionManager, SessionSelectorComponent, type SessionInfo,
 import { matchesKey, visibleWidth, type Component } from "@earendil-works/pi-tui";
 import { BatchSelection, type BatchRow } from "./batch-selection.ts";
 import { BatchView } from "./batch-view.ts";
+import type { BatchFilters, HostRows } from "./batch-rows.ts";
 import { canonicalize, planCascade, withTaskSessions } from "./descendants.ts";
 import { deleteSessionFiles } from "./delete-sessions.ts";
 
@@ -45,10 +46,33 @@ interface BatchSelector extends Selector {
   sessionList: Selector["sessionList"] & Component & {
     filteredSessions: BatchRow[];
     selectedIndex: number;
-    searchInput: { getValue(): unknown };
+    searchInput: { getValue(): unknown; setValue(value: string): void; handleInput(key: string): void };
     showPath?: unknown;
+    allSessions: SessionInfo[];
+    nameFilter: "all" | "named";
+    sortMode: "threaded" | "recent" | "relevance";
+    filterSessions(query: string): void;
+    handleInput(key: string): void;
+    handleSearchInput?(key: string): void;
   };
 }
+
+const isSession = (row: unknown) => {
+  const info = row as Partial<SessionInfo> | null;
+  return !!info && typeof info.path === "string" && typeof info.firstMessage === "string"
+    && typeof info.id === "string" && typeof info.allMessagesText === "string" && typeof info.cwd === "string"
+    && (info.name === undefined || typeof info.name === "string")
+    && (info.parentSessionPath === undefined || typeof info.parentSessionPath === "string")
+    && Number.isInteger(info.messageCount) && info.modified instanceof Date;
+};
+
+const isBatchRow = (row: unknown): row is BatchRow => {
+  const entry = row as Partial<BatchRow> | null;
+  return !!entry && isSession(entry.session)
+    && typeof entry.depth === "number" && Number.isInteger(entry.depth) && entry.depth >= 0
+    && typeof entry.isLast === "boolean" && Array.isArray(entry.ancestorContinues)
+    && entry.ancestorContinues.every((continues: unknown) => typeof continues === "boolean");
+};
 
 /** These are internals of an exported class, so they are checked before the
  *  patch acts on a keystroke; anything unexpected falls back to Pi's behavior. */
@@ -74,15 +98,7 @@ function usableForBatch(s: Record<string, unknown>): s is Record<string, unknown
   const list = s.sessionList as unknown as Record<string, unknown>;
   const header = s.header as unknown as Record<string, unknown>;
   const search = list.searchInput as { getValue?: unknown } | undefined;
-  const session = (row: unknown) => {
-    const info = row as Partial<SessionInfo> | null;
-    return info && typeof info.path === "string" && typeof info.firstMessage === "string"
-      && typeof info.id === "string" && typeof info.allMessagesText === "string" && typeof info.cwd === "string"
-      && (info.name === undefined || typeof info.name === "string")
-      && (info.parentSessionPath === undefined || typeof info.parentSessionPath === "string")
-      && Number.isInteger(info.messageCount) && info.modified instanceof Date;
-  };
-  const sessions = (value: unknown) => value === null || (Array.isArray(value) && value.every(session));
+  const sessions = (value: unknown) => value === null || (Array.isArray(value) && value.every(isSession));
   const progress = header.loadProgress as BatchSelector["header"]["loadProgress"] | undefined;
   const status = header.statusMessage as BatchSelector["header"]["statusMessage"] | undefined;
   return s.mode === "list"
@@ -95,12 +111,10 @@ function usableForBatch(s: Record<string, unknown>): s is Record<string, unknown
     && (progress === null || (!!progress && Number.isFinite(progress.loaded) && Number.isFinite(progress.total)))
     && (status === null || (!!status && typeof status.type === "string" && typeof status.message === "string"))
     && typeof list.render === "function" && typeof list.invalidate === "function"
+    && typeof list.filterSessions === "function"
     && list.confirmingDeletePath === null
     && Number.isInteger(list.selectedIndex) && typeof search?.getValue === "function"
-    && Array.isArray(list.filteredSessions) && list.filteredSessions.every((row) =>
-      row && session(row.session) && Number.isInteger(row.depth) && row.depth >= 0
-      && typeof row.isLast === "boolean" && Array.isArray(row.ancestorContinues)
-      && row.ancestorContinues.every((entry: unknown) => typeof entry === "boolean"));
+    && Array.isArray(list.filteredSessions) && list.filteredSessions.every(isBatchRow);
 }
 
 const EMPTY_SESSIONS: SessionInfo[] = [];
@@ -243,6 +257,67 @@ export function installSelectorPatch(theme: Theme, report: (message: string) => 
       }
       const selection = new BatchSelection(sessionList.filteredSessions, sessionList.selectedIndex,
         (path) => sessionList.isCurrentSessionPath(path));
+      /**
+       * A copy of the host's list that answers Batch's questions without touching the live
+       * picker. It keeps no callback into the picker, carries its own search box, and starts
+       * with no rows — so a host that no longer writes them cannot pass the picker's own rows
+       * off as an answer.
+       */
+      const scratchList = (sessions: readonly SessionInfo[], sortMode: BatchFilters["sortMode"]) => {
+        const scratch: Record<string, unknown> = Object.assign(
+          Object.create(Object.getPrototypeOf(sessionList) as object), sessionList);
+        for (const [name, value] of Object.entries(scratch)) {
+          // The copy answers questions; it must never call back into the live picker.
+          if (name.startsWith("on") && typeof value === "function") delete scratch[name];
+        }
+        const SearchInput = sessionList.searchInput.constructor as new () => typeof sessionList.searchInput;
+        const list = scratch as unknown as typeof sessionList;
+        list.searchInput = new SearchInput();
+        list.allSessions = [...sessions];
+        list.nameFilter = "all";
+        list.sortMode = sortMode;
+        list.filteredSessions = null as unknown as BatchRow[];
+        return list;
+      };
+      /**
+       * The host's own list for a query. When the query changed, the host's own search handling
+       * is handed the values it had and now has — never the keys that produced them, so no caret
+       * move or command key is replayed — and its cursor is read back with the rows.
+       */
+      const hostRows: HostRows = (sessions, search, sortMode, change) => {
+        const scratch = scratchList(sessions, sortMode);
+        if (change) {
+          scratch.selectedIndex = change.index;
+          scratch.searchInput.setValue(change.before);
+          const input = scratch.searchInput;
+          const handleInput = input.handleInput;
+          input.handleInput = () => input.setValue(search);
+          try {
+            // Hosts that split search handling out decide for themselves; older ones re-filter
+            // in place, which is the whole of what a changed query does to their cursor.
+            if (typeof scratch.handleSearchInput === "function") scratch.handleSearchInput("");
+            else scratch.filterSessions(search);
+          } finally {
+            input.handleInput = handleInput;
+          }
+        } else {
+          scratch.filterSessions(search);
+        }
+        const rows = scratch.filteredSessions;
+        if (!Array.isArray(rows) || !rows.every(isBatchRow)) throw new Error("the picker returned no session rows");
+        return { rows, cursor: change && Number.isInteger(scratch.selectedIndex) ? scratch.selectedIndex : undefined };
+      };
+      try {
+        // Both paths are exercised once, so a host that answers differently keeps the native
+        // picker instead of taking it down. The changed-query path needs a query that really
+        // changes, or a host that only filters on a change leaves the copy without rows.
+        hostRows(listedSessions(selector), query, selector.sortMode);
+        hostRows(listedSessions(selector), query, selector.sortMode,
+          { before: `${query} `, index: sessionList.selectedIndex });
+      } catch {
+        warnMismatch("Batch mode");
+        return forward();
+      }
       const close = () => {
         view.dispose();
         batches.delete(selector);
@@ -270,6 +345,7 @@ export function installSelectorPatch(theme: Theme, report: (message: string) => 
         sortMode: selector.sortMode,
         nameFilter: selector.nameFilter,
         query,
+        hostRows,
         showPath: sessionList.showPath === true,
         listed: () => listedSessions(selector),
         *bothScopes() {

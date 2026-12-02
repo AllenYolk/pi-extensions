@@ -8,6 +8,7 @@ const profile = mkdtempSync(join(tmpdir(), "pi-batch-selector-"));
 process.env.PI_CODING_AGENT_DIR = profile;
 after(() => rmSync(profile, { recursive: true, force: true }));
 const { initTheme, SessionSelectorComponent } = await import("@earendil-works/pi-coding-agent");
+const { stripTerminalSequences } = await import("@earendil-works/pi-tui");
 const { default: sessionDelete } = await import("../src/index.ts");
 initTheme("dark");
 
@@ -41,6 +42,196 @@ test("an incompatible picker forwards ctrl+x unchanged and warns only once", (t)
   assert.deepEqual(forwarded, ["\x18", "\x18"]);
   assert.deepEqual(warnings, [["pi-delete: session picker internals changed; Batch mode disabled", "warning"]]);
   assert.doesNotMatch(malformed.render(80).join("\n"), /Batch Delete/);
+});
+
+const day = 86_400_000;
+/**
+ * Message text a token can reach exactly, through an older token or only scattered, plus a
+ * session that is its own parent. Incoming order is deliberately not newest-first.
+ */
+const searchPool = () => {
+  const now = Date.now();
+  const session = (id, text, days, extra = {}) => ({
+    id, path: `/${id}.jsonl`, cwd: "/project", created: new Date(now),
+    modified: new Date(now - days * day), messageCount: 2, firstMessage: text, allMessagesText: text, ...extra,
+  });
+  return [
+    session("exact", "alpha_beta", 5),
+    session("old", "alpha_old_beta", 9),
+    session("scattered", "a l p h a _ b e t a", 1),
+    session("unrelated", "nothing to see", 2),
+    session("self", "self parented", 3, { parentSessionPath: "/self.jsonl" }),
+  ];
+};
+const pickerOver = (sessions, active) => new SessionSelectorComponent(
+  async () => sessions, async () => [], () => {}, () => {}, () => {}, () => {}, undefined, active);
+const label = (session) => session.name ?? session.firstMessage;
+
+/** Every row a Batch frame draws: the session, how it is marked, and whether it is highlighted. */
+const drawnRows = (frame, sessions) => stripTerminalSequences(frame).split("\n")
+  .filter((line) => /\[[ x-]\]/.test(line))
+  .map((line) => ({
+    label: sessions.map(label).sort((a, b) => b.length - a.length).find((text) => line.includes(text)),
+    mark: /\[[ x-]\]/.exec(line)[0],
+    highlight: line.startsWith("\u203a"),
+  }));
+
+/** The same shape from the host's own list: what Batch has to draw for this picker state. */
+const hostRows = (picker, marked = []) => picker.sessionList.filteredSessions.map((row, index) => ({
+  label: label(row.session),
+  mark: picker.sessionList.isCurrentSessionPath(row.session.path) ? "[-]"
+    : marked.includes(row.session.path) ? "[x]" : "[ ]",
+  highlight: index === picker.sessionList.selectedIndex,
+}));
+
+test("Batch draws the host picker's list exactly: same sessions, order and highlighted row", async (t) => {
+  start(t);
+  const sessions = searchPool();
+  const picker = pickerOver(sessions, "/exact.jsonl");
+  await Promise.resolve();
+  picker.handleInput("alpha_beta");
+  picker.handleInput("\x1b[B");
+  const expected = hostRows(picker);
+  assert.ok(expected.length > 1 && expected[1].highlight, "the fixture must keep a nonfirst cursor");
+
+  picker.handleInput("\x18");
+  assert.deepEqual(drawnRows(picker.render(100).join("\n"), sessions), expected);
+});
+
+test("Batch keeps the host's Recent order instead of re-sorting the matches by date", async (t) => {
+  start(t);
+  const sessions = searchPool();
+  const picker = pickerOver(sessions);
+  await Promise.resolve();
+  picker.toggleSortMode();
+  assert.equal(picker.sortMode, "recent");
+  picker.handleInput("alpha");
+  const expected = hostRows(picker);
+
+  picker.handleInput("\x18");
+  assert.deepEqual(drawnRows(picker.render(100).join("\n"), sessions), expected);
+});
+
+test("editing the query inside Batch searches and highlights the way the host does, keeping marks", async (t) => {
+  start(t);
+  const sessions = searchPool();
+  const picker = pickerOver(sessions, "/exact.jsonl");
+  await Promise.resolve();
+  picker.handleInput("alpha");
+  picker.handleInput("\x1b[B");
+  const inherited = picker.sessionList.filteredSessions[picker.sessionList.selectedIndex].session.path;
+  picker.handleInput("\x18");
+  picker.handleInput(" ");
+  for (const key of ["/", "\x7f", "\r"]) picker.handleInput(key); // alpha becomes alph
+
+  const oracle = pickerOver(sessions, "/exact.jsonl");
+  await Promise.resolve();
+  oracle.handleInput("alpha");
+  oracle.handleInput("\x1b[B");
+  oracle.handleInput("\x7f");
+  const expected = hostRows(oracle, [inherited]);
+  assert.deepEqual(drawnRows(picker.render(100).join("\n"), sessions), expected,
+    "an edited query highlights what the host's own search box highlights, and keeps the mark");
+});
+
+test("a mid-string edit highlights what the host's own search box highlights", async (t) => {
+  start(t);
+  const sessions = searchPool();
+  const picker = pickerOver(sessions, "/exact.jsonl");
+  await Promise.resolve();
+  picker.handleInput("alpha_beta");
+  picker.handleInput("\x1b[B");
+  picker.handleInput("\x18");
+  // Caret to the start, then a forward delete: the query changes in the middle, not at the end.
+  for (const key of ["/", "\x01", "\x1b[3~", "\r"]) picker.handleInput(key);
+
+  const oracle = pickerOver(sessions, "/exact.jsonl");
+  await Promise.resolve();
+  oracle.handleInput("alpha_beta");
+  oracle.handleInput("\x1b[B");
+  oracle.handleInput("\x01");
+  oracle.handleInput("\x1b[3~");
+  assert.deepEqual(drawnRows(picker.render(100).join("\n"), sessions), hostRows(oracle),
+    "a caret move and a forward delete must leave the cursor where the host leaves it");
+});
+
+test("clearing the query inside Batch keeps the row index the host keeps", async (t) => {
+  start(t);
+  const sessions = searchPool();
+  const picker = pickerOver(sessions);
+  await Promise.resolve();
+  picker.handleInput("alpha");
+  picker.handleInput("\x1b[B");
+  picker.handleInput("\x18");
+  for (const key of ["/", "\x15", "\r"]) picker.handleInput(key);
+
+  const oracle = pickerOver(sessions);
+  await Promise.resolve();
+  oracle.handleInput("alpha");
+  oracle.handleInput("\x1b[B");
+  oracle.handleInput("\x15");
+  assert.deepEqual(drawnRows(picker.render(100).join("\n"), sessions), hostRows(oracle));
+});
+
+test("a session the picker hides stays out of Batch and out of a select-all", async (t) => {
+  start(t);
+  const sessions = searchPool();
+  const picker = pickerOver(sessions);
+  await Promise.resolve();
+  picker.handleInput("\x18");
+  const expected = hostRows(picker);
+  assert.ok(!expected.some(({ label: text }) => text === "self parented"), "the host hides a session that is its own parent");
+  assert.deepEqual(drawnRows(picker.render(100).join("\n"), sessions), expected);
+
+  picker.handleInput("a");
+  const marked = expected.filter(({ mark }) => mark !== "[-]");
+  assert.deepEqual(drawnRows(picker.render(100).join("\n"), sessions),
+    expected.map((row) => (row.mark === "[-]" ? row : { ...row, mark: "[x]" })));
+  assert.match(picker.render(100).join("\n"), new RegExp(`Batch Delete \u00b7 ${marked.length} selected`));
+});
+
+test("a picker without the host's own search falls back to native input and warns once", (t) => {
+  const picker = selector();
+  const native = picker.sessionList.filterSessions;
+  // Restored before the patch's own teardown, which still filters through the host list.
+  t.after(() => { picker.sessionList.filterSessions = native; });
+  const { warnings } = start(t);
+  picker.sessionList.filterSessions = undefined;
+  const forwarded = [];
+  picker.sessionList.handleInput = (key) => forwarded.push(key);
+  picker.handleInput("\x18");
+  picker.handleInput("\x18");
+  assert.deepEqual(forwarded, ["\x18", "\x18"]);
+  assert.deepEqual(warnings, [["pi-delete: session picker internals changed; Batch mode disabled", "warning"]]);
+});
+
+test("a host search that no longer answers with rows falls back to native input", (t) => {
+  const picker = selector();
+  const native = picker.sessionList.filterSessions;
+  t.after(() => { picker.sessionList.filterSessions = native; });
+  const { warnings } = start(t);
+  picker.sessionList.filterSessions = () => { throw new Error("changed"); };
+  const forwarded = [];
+  picker.sessionList.handleInput = (key) => forwarded.push(key);
+  picker.handleInput("\x18");
+  assert.deepEqual(forwarded, ["\x18"]);
+  assert.deepEqual(warnings, [["pi-delete: session picker internals changed; Batch mode disabled", "warning"]]);
+  assert.doesNotMatch(picker.render(80).join("\n"), /Batch Delete/);
+});
+
+test("a host that stops writing its rows cannot pass the picker's own rows off as an answer", (t) => {
+  const picker = selector();
+  const native = picker.sessionList.filterSessions;
+  t.after(() => { picker.sessionList.filterSessions = native; });
+  const { warnings } = start(t);
+  // The list keeps the rows it already had, the shape that used to look like a successful answer.
+  picker.sessionList.filterSessions = () => {};
+  const forwarded = [];
+  picker.sessionList.handleInput = (key) => forwarded.push(key);
+  picker.handleInput("\x18");
+  assert.deepEqual(forwarded, ["\x18"]);
+  assert.deepEqual(warnings, [["pi-delete: session picker internals changed; Batch mode disabled", "warning"]]);
+  assert.doesNotMatch(picker.render(80).join("\n"), /Batch Delete/);
 });
 
 test("a missing scope toggle keeps Batch disabled without intercepting native input", (t) => {

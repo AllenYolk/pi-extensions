@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { projectBatchRows } from "../src/batch-rows.ts";
+import { hostRows } from "./host-rows.mjs";
 
-const batchRows = (...args) => projectBatchRows(...args).rows;
+const host = hostRows();
+const rowsOf = (result) => result.rows;
+const batchRows = (...args) => rowsOf(projectBatchRows(...args));
 
 const day = 86_400_000;
 const now = 100 * day;
@@ -11,39 +14,46 @@ const session = (path, { days = 0, text = "", ...fields } = {}) => ({
   firstMessage: text, allMessagesText: text, ...fields,
 });
 const paths = (matches) => matches.map(({ session }) => session.path);
+const filters = (sortMode) => ({ nameFilter: "all", sortMode, olderThanDays: 0, shortOnly: false });
 
-test("search supports fuzzy tokens, normalized phrases, regex, and relevance with recent tie-breaking", () => {
-  const older = session("a", { days: 2, text: "Build\n   CACHE ready" });
-  const newer = session("b", { days: 1, text: "Build\tCACHE ready" });
-  const closest = session("c", { days: 3, name: "Build CACHE", text: "ready" });
-  const separate = session("d", { text: "build remote cache", cwd: "/work/ready" });
-  const pool = [older, separate, newer, closest];
-  const filters = { nameFilter: "all", sortMode: "relevance", olderThanDays: 0, shortOnly: false };
-  const search = (query) => paths(batchRows(pool, filters, query));
-  assert.deepEqual(search('"BUILD  CACHE" rdy'), ["c", "b", "a"]);
-  assert.deepEqual(search("bld cch rdy").sort(), ["a", "b", "c", "d"]);
-  assert.deepEqual(search("re:build\\s+cache"), ["c", "b", "a"]);
-  assert.deepEqual(search("re:["), []);
-  assert.deepEqual(search("re:  "), []);
-  assert.deepEqual(search("  "), ["d", "b", "a", "c"]);
+test("a search takes its matches and their order from the running host, for every sort mode", () => {
+  // Deliberately not newest-first: a re-sorted list must not pass by accident.
+  const pool = [
+    session("exact", { days: 5, text: "alpha_beta" }),
+    session("old", { days: 9, text: "alpha_old_beta" }),
+    session("scattered", { days: 1, text: "a l p h a _ b e t a" }),
+    session("unrelated", { days: 2, text: "nothing to see" }),
+  ];
+  for (const sortMode of ["threaded", "recent", "relevance"]) {
+    for (const query of ["alpha_beta", "alpha", '"alpha_beta"', "re:alpha_beta", "re:[", "  "]) {
+      assert.deepEqual(
+        paths(batchRows(pool, filters(sortMode), query, host, now)),
+        paths(host(pool, query, sortMode).rows),
+        `${sortMode} search for ${JSON.stringify(query)}`,
+      );
+    }
+  }
 });
 
-for (const [kind, query] of [["fuzzy", "cch trm"], ["phrase", '"cache trim"'], ["regex", "re:cache\\s+trim"]]) {
-  test(`Recent keeps matches newest-first under ${kind} search while Fuzzy and Threaded rank them`, () => {
-    const sessions = [
-      session("a", { days: 3, text: "cache trim" }),
-      session("b", { days: 1, text: "notes from earlier: cache trim" }),
-      session("c", { days: 2, text: "cache trim" }),
-      session("d", { text: "unrelated" }),
-    ];
-    const search = (sortMode) => paths(batchRows(sessions, {
-      nameFilter: "all", sortMode, olderThanDays: 0, shortOnly: false,
-    }, query, now));
-    assert.deepEqual(search("relevance"), ["c", "a", "b"]);
-    assert.deepEqual(search("threaded"), ["c", "a", "b"]);
-    assert.deepEqual(search("recent"), ["b", "c", "a"]);
-  });
-}
+test("Batch filters the candidates it hands the host, and keeps the host's order for what is left", () => {
+  const pool = [
+    session("keep", { days: 40, text: "needle" }),
+    session("named", { days: 40, name: "Keep", text: "needle" }),
+    session("long", { days: 40, text: "needle", messageCount: 3 }),
+    session("recent", { days: 1, text: "needle" }),
+    session("other", { days: 40, text: "haystack" }),
+  ];
+  const cleanup = { nameFilter: "unnamed", sortMode: "recent", olderThanDays: 30, shortOnly: true };
+  assert.deepEqual(paths(batchRows(pool, cleanup, "needle", host, now)), ["keep"]);
+  // The host sees only the survivors, so its own ordering of them is what Batch shows.
+  const seen = [];
+  const record = (sessions, query, sortMode, change) => {
+    seen.push([sessions.map(({ path }) => path), query, sortMode, change]);
+    return host(sessions, query, sortMode, change);
+  };
+  assert.deepEqual(paths(rowsOf(projectBatchRows(pool, cleanup, "needle", record, now))), ["keep"]);
+  assert.deepEqual(seen, [[["keep", "other"], "needle", "recent", undefined]]);
+});
 
 test("cleanup filters compose, with strict age cutoffs and a clock independent of the system date", () => {
   const sessions = [
@@ -54,13 +64,13 @@ test("cleanup filters compose, with strict age cutoffs and a clock independent o
     session("named", { days: 9, name: "Keep", text: "needle" }),
     session("different", { days: 40, text: "haystack" }),
   ];
-  const filters = { nameFilter: "unnamed", sortMode: "recent", olderThanDays: 7, shortOnly: true };
-  assert.deepEqual(paths(batchRows(sessions, filters, '"needle"', now)), ["month", "older"]);
-  assert.deepEqual(paths(batchRows(sessions, { ...filters, olderThanDays: 30 }, "needle", now)), ["older"]);
-  assert.deepEqual(paths(batchRows(sessions, { ...filters, nameFilter: "named" }, "", now)), ["named"]);
+  const cleanup = { nameFilter: "unnamed", sortMode: "recent", olderThanDays: 7, shortOnly: true };
+  assert.deepEqual(paths(batchRows(sessions, cleanup, '"needle"', host, now)), ["older", "month"]);
+  assert.deepEqual(paths(batchRows(sessions, { ...cleanup, olderThanDays: 30 }, "needle", host, now)), ["older"]);
+  assert.deepEqual(paths(batchRows(sessions, { ...cleanup, nameFilter: "named" }, "", host, now)), ["named"]);
 });
 
-test("threaded rows use subtree activity, promote children of hidden parents and keep cycles finite", () => {
+test("an unsearched list is the host's own, including the sessions it hides", () => {
   const sessions = [
     session("root", { days: 9 }),
     session("older-child", { days: 8, parentSessionPath: "root" }),
@@ -69,19 +79,14 @@ test("threaded rows use subtree activity, promote children of hidden parents and
     session("recent-root", { days: 1 }),
     session("filtered-parent", { days: 10, name: "hidden" }),
     session("promoted", { days: 3, parentSessionPath: "filtered-parent" }),
-    session("cycle-leaf", { days: 6, parentSessionPath: "cycle-a" }),
-    session("cycle-a", { days: 6, parentSessionPath: "cycle-b" }),
-    session("cycle-b", { days: 4, parentSessionPath: "cycle-a" }),
     session("self", { days: 5, parentSessionPath: "self" }),
   ];
-  const filters = { nameFilter: "unnamed", olderThanDays: 0, shortOnly: false, sortMode: "threaded" };
-  const threaded = batchRows(sessions, filters, "", now);
-  assert.deepEqual(threaded.map(({ session, depth, isLast, ancestorContinues }) => [session.path, depth, isLast, ancestorContinues]), [
-    ["root", 0, false, []], ["branch", 1, false, [true]], ["newest", 2, true, [true, true]],
-    ["older-child", 1, true, [true]], ["recent-root", 0, false, []], ["promoted", 0, false, []],
-    ["cycle-a", 0, false, []], ["cycle-b", 1, false, [true]], ["cycle-leaf", 1, true, [true]], ["self", 0, true, []],
-  ]);
-  assert.deepEqual(paths(batchRows(sessions, { ...filters, sortMode: "recent" }, "", now)),
-    ["newest", "recent-root", "promoted", "cycle-b", "self", "cycle-leaf", "cycle-a", "branch", "older-child", "root"]);
-  assert.deepEqual(paths(batchRows(sessions, filters, "re:branch|newest", now)), ["newest", "branch"]);
+  const cleanup = { nameFilter: "unnamed", olderThanDays: 0, shortOnly: false };
+  const unnamed = sessions.filter(({ name }) => !name?.trim());
+  for (const sortMode of ["threaded", "recent", "relevance"]) {
+    const rows = batchRows(sessions, { ...cleanup, sortMode }, "", host, now);
+    assert.deepEqual(paths(rows), paths(host(unnamed, "", sortMode).rows), `${sortMode} list without a search`);
+  }
+  // The picker hides a session that is its own parent; Batch must not offer it to a select-all.
+  assert.ok(!paths(batchRows(sessions, { ...cleanup, sortMode: "threaded" }, "", host, now)).includes("self"));
 });

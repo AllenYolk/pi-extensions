@@ -2,7 +2,7 @@ import { homedir } from "node:os";
 import { basename, sep } from "node:path";
 import { SessionManager, type SessionInfo, type Theme } from "@earendil-works/pi-coding-agent";
 import { decodeKittyPrintable, Input, matchesKey, sliceByColumn, stripTerminalSequences, truncateToWidth, visibleWidth, type Component } from "@earendil-works/pi-tui";
-import { projectBatchRows, type BatchFilters } from "./batch-rows.ts";
+import { projectBatchRows, type BatchFilters, type HostRows } from "./batch-rows.ts";
 import type { BatchSelection } from "./batch-selection.ts";
 import { deleteSessionFiles } from "./delete-sessions.ts";
 import { canonicalize, planBatchDeletion, type BatchPlan } from "./descendants.ts";
@@ -17,6 +17,8 @@ interface BatchPicker {
   nameFilter: BatchFilters["nameFilter"];
   query: string;
   showPath: boolean;
+  /** The running host's own list, over the candidates Batch's filters leave. */
+  hostRows: HostRows;
   listed(): SessionInfo[];
   bothScopes(): Iterable<SessionInfo>;
   requestRender(): void;
@@ -178,6 +180,8 @@ export class BatchView implements Component {
   readonly #search = new Input({ prompt: "Search> " });
   #filters: BatchFilters;
   #projection?: { listed: SessionInfo[]; filters: BatchFilters; query: string; asOf: number; validUntil: number };
+  /** The query an edit started from, kept until the rows it produced are drawn. */
+  #edit?: { before: string };
   #showPath: boolean;
   #phase: Phase = { kind: "list" };
   #status?: { text: string; error: boolean };
@@ -201,8 +205,14 @@ export class BatchView implements Component {
     // Native incremental loads replace the array, even while the scope is still loading.
     if (previous?.listed === listed && previous.filters === filters && previous.query === query
         && now >= previous.asOf && now < previous.validUntil) return;
-    const { rows, validUntil } = projectBatchRows(listed, filters, query, now);
+    // A changed query moves the cursor the way the host's own search box moves it; every other
+    // refresh keeps following the session that was highlighted.
+    const edit = this.#edit;
+    this.#edit = undefined;
+    const change = edit && edit.before !== query ? { before: edit.before, index: this.#selection.cursor } : undefined;
+    const { rows, cursor, validUntil } = projectBatchRows(listed, filters, query, this.#picker.hostRows, now, change);
     this.#selection.replaceRows(rows);
+    if (cursor !== undefined) this.#selection.adoptCursor(cursor);
     this.#projection = { listed, filters, query, asOf: now, validUntil };
   }
 
@@ -304,10 +314,15 @@ export class BatchView implements Component {
     if (phase.kind === "search") {
       if (escape || enter) this.#phase = { kind: "list" };
       else {
+        const before = this.#search.getValue();
         this.#search.handleInput(key);
         const value = this.#search.getValue();
         const safe = stripTerminalSequences(value).replace(/[\x00-\x1f\x7f-\x9f]/g, " ");
         if (safe !== value) this.#search.setValue(safe);
+        if (this.#search.getValue() !== before) {
+          this.#edit = { before };
+          this.#updateRows();
+        }
       }
       return this.#picker.requestRender();
     }
