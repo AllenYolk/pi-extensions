@@ -8,6 +8,7 @@ import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { stripTerminalSequences } from '@earendil-works/pi-tui';
 import {
   compactionEntry, compactionFixtures, deleteEntry, displayEntry, driveHost, drivePi, longSession, profile, repoRoot, sessionTree, workspace,
+  workspaceHost,
 } from './pi-collection.mjs';
 
 /** All three extensions loaded from source, in the order a collection install uses. */
@@ -92,7 +93,7 @@ const workspaceCli = (entry) =>
 const hosts = [
   ['collection', undefined],
   ['pi-delete pinned Pi', workspaceCli(deleteEntry)],
-  ['Pi 1.6.0', workspaceCli(displayEntry)],
+  workspaceHost(displayEntry),
 ];
 
 for (const [host, cli] of hosts) {

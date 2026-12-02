@@ -6,6 +6,9 @@ import { test } from "node:test";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { BatchSelection } from "../src/batch-selection.ts";
 import { BatchView } from "../src/batch-view.ts";
+import { hostRows } from "./host-rows.mjs";
+
+const host = hostRows();
 
 const theme = { bold: (text) => text, fg: (color, text) => color === "error" ? `\x1b[31m${text}\x1b[39m` : text };
 /** A theme whose accent and muted runs are told apart, for the styling assertions. */
@@ -32,6 +35,7 @@ function batch(rows, { query = "", mark = true, allRows = rows, showPath = false
     sortMode, nameFilter: "all", query, showPath,
     loading: false, loadProgress: null,
     toggleScope: () => { scope = scope === "current" ? "all" : "current"; },
+    hostRows: host,
     listed: () => scope === "current" ? current : all,
     bothScopes: () => [...all, ...current],
     requestRender: () => observe(view.render(80).join("\n")),

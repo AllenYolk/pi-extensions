@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { findPackageJSON } from 'node:module';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
@@ -148,6 +149,18 @@ export function runPi(agentDir, args, env = {}) {
     maxBuffer: 8 * 1024 * 1024,
   });
 }
+
+/** The package behind a CLI, or the repository's own host when the collection CLI runs. */
+export const hostPackage = (cli) => (cli
+  ? dirname(dirname(dirname(cli)))
+  : dirname(dirname(fileURLToPath(import.meta.resolve('@earendil-works/pi-coding-agent')))));
+
+/** A workspace's own host, named by the version it actually resolves. */
+export const workspaceHost = (entry) => {
+  const cli = join(dirname(findPackageJSON('@earendil-works/pi-coding-agent', pathToFileURL(entry))), 'dist/bundle/cli.js');
+  const { version } = JSON.parse(readFileSync(join(hostPackage(cli), 'package.json'), 'utf8'));
+  return [`Pi ${version}`, cli];
+};
 
 export function git(cwd, ...args) {
   const result = spawnSync('git', args, { cwd, encoding: 'utf8', timeout: 120000 });

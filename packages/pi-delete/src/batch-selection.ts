@@ -84,6 +84,14 @@ export class BatchSelection {
     this.cursor = Math.max(0, Math.min(this.rows.length - 1, this.cursor + delta));
   }
 
+  /**
+   * Take the host's own cursor index, kept inside the rows Batch drew.
+   */
+  adoptCursor(index: number): void {
+    this.cursor = index;
+    this.move(0);
+  }
+
   get range(): readonly [number, number] | undefined {
     if (this.#anchor === undefined) return;
     return [Math.min(this.#anchor, this.cursor), Math.max(this.#anchor, this.cursor)];
