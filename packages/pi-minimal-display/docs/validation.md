@@ -1,6 +1,72 @@
 # Validation
 
-Version: `0.2.7`. Questionnaire cards default to compact; the actual `@juicesharp/rpiv-ask-user-question@2.13.8` answer/cancel and collapse/reopen paths were checked on Linux x64 with Node 24.19.0 and Pi 1.2.0. Accepts Pi 1.2.0's model-request event handler; 0.2.x adds completed-failure cards with local failure counts and render-time model-request event folding. The Pi 1.7.0 compatibility update pins that development host for CI. The earlier Pi 1.2.0 change also passed the package check on Pi 0.99.1 and 1.1.0 before its host pin moved. Thinking display follows Pi's native `hideThinkingBlock` setting; the plugin has no corresponding setting. Older evidence below is historical.
+Version: `0.2.7`. Questionnaire cards default to compact; the actual `@juicesharp/rpiv-ask-user-question@2.13.8` answer/cancel and collapse/reopen paths were checked on Linux x64 with Node 24.19.0 and Pi 1.2.0. Accepts Pi 1.2.0's model-request event handler; 0.2.x adds completed-failure cards with local failure counts and render-time model-request event folding. The Pi 1.8.0 compatibility update pins that development host for CI. The earlier Pi 1.2.0 change also passed the package check on Pi 0.99.1 and 1.1.0 before its host pin moved. Thinking display follows Pi's native `hideThinkingBlock` setting; the plugin has no corresponding setting. Older evidence below is historical.
+
+## Pi 1.8.0 host
+
+[Issue #66](https://github.com/AllenYolk/pi-extensions/issues/66) adds only the two measured `InteractiveMode.handleEvent` signatures, following [PR #61](https://github.com/AllenYolk/pi-extensions/pull/61) (`45e1100`). The adapter's retry classification, rendering, lifecycle and compatibility gate are unchanged. Only this package's development host moves to Pi/pi-tui 1.8.0; the package version remains 0.2.7 with a pending patch changeset.
+
+### Measured host changes
+
+Measurements used macOS arm64, Node 24.18.0 and npm 12.0.1. SDK methods came from the host resolved by this workspace, first at 1.7.0 and then at 1.8.0. CLI methods came from each real `dist/bundle/cli.js` running in the existing Python PTY harness, with only a measuring extension loaded. That extension patched nothing. Each run set `PI_CODING_AGENT_DIR` to a fresh disposable profile before loading Pi and used no model account or personal session.
+
+The temporary probes ran as `node work/pi-66/measure.mjs sdk` and `node work/pi-66/measure.mjs cli` on each version (all exit 0). They saved `Function.prototype.toString.call(method)` and its SHA-256, without importing this adapter or deriving test expectations from it. The CLI invocation used `uv run --no-project --python 3.12 python packages/pi-minimal-display/test/pty.py <node> <resolved-cli> --offline --no-session --no-context-files --no-skills --no-prompt-templates --no-extensions -e <measuring-extension> /measure-host`.
+
+| Method | Pi 1.7.0 SDK | Pi 1.8.0 SDK | Pi 1.7.0 CLI | Pi 1.8.0 CLI |
+| --- | --- | --- | --- | --- |
+| `Container.render` | `f7a85113…` | unchanged | `74e886d0…` | unchanged |
+| `Container.handleMouse` | `8c793e06…` | unchanged | `2240e3f3…` | unchanged |
+| `AssistantMessageComponent.updateContent` | `459e3519…` | unchanged | `1360563a…` | unchanged |
+| `AssistantMessageComponent.render` | `569f936d…` | unchanged | `c3e31d85…` | unchanged |
+| `InteractiveMode.setToolsExpanded` | `e8f44ff2…` | unchanged | `90657218…` | unchanged |
+| `InteractiveMode.showStatus` | `0974240c…` | unchanged | `ac16eeb7…` | unchanged |
+| `InteractiveMode.toggleThinkingBlockVisibility` | `8bb49631…` | unchanged | `ceb99f44…` | unchanged |
+| `InteractiveMode.handleEvent` | `0f8dffb4…` | `23aaac20…` | `dfacb8c3…` | `b9cf3d5b…` |
+| `AgentSession.abortRetry` | `bb861a58…` | unchanged | `c4d7c104…` | unchanged |
+
+The full new `handleEvent` hashes are:
+
+- SDK: `23aaac20a94ffb424be0a2e8343b9fd252da5a116901ef01698f6caa4750a64c`
+- CLI: `b9cf3d5bb273ebf620233cf65c8023057e49e0e73c5b1f82cb0a18fa32014b3e`
+
+The full SDK method diff from `diff -u work/pi-66/1.7.0-sdk-InteractiveMode.handleEvent.js work/pi-66/1.8.0-sdk-InteractiveMode.handleEvent.js` is this one block in `entry_appended` (exit 1 denotes the difference):
+
+```diff
+-                else if (event.entry.type === "usage" && event.entry.kind === "cache_warm") {
+-                    this.addCacheWarmingUsage(event.entry);
++                else if (event.entry.type === "usage") {
++                    // Every usage entry changes the footer's totals; only cache warming has a transcript notice.
++                    if (event.entry.kind === "cache_warm")
++                        this.addCacheWarmingUsage(event.entry);
+                     this.ui.requestRender();
+                 }
+```
+
+The bundled CLI has exactly the same change: `else if(event.entry.type==="usage"&&event.entry.kind==="cache_warm")this.addCacheWarmingUsage(event.entry),this.ui.requestRender();` becomes `else if(event.entry.type==="usage")event.entry.kind==="cache_warm"&&this.addCacheWarmingUsage(event.entry),this.ui.requestRender();`. The rest of each handler is unchanged. `node work/pi-66/verify.mjs` independently compared the saved sources against that exact replacement and checked the other eight methods byte-for-byte (exit 0 for SDK and CLI).
+
+Pi 1.8.0 requests a footer repaint for every appended usage entry, while only cache warming adds a transcript notice. The adapter ignores `entry_appended` when classifying retry chains and delegates every event to the original handler, preserving the new repaint. Message, retry and settled branches are unchanged. This change is orthogonal to retry-chain classification, so no adapter logic changed. Both full seven-method signatures and both `abortRetry` sources/hashes are unchanged, already allowlisted, and gained no entries.
+
+### Checks on the 1.8.0 host
+
+Dependencies were installed with `npm ci --ignore-scripts`. After updating this package's two host pins, `npm install --package-lock-only --ignore-scripts` and `npm ci --ignore-scripts` both exited 0; `uv python install 3.12` confirmed the PTY interpreter was available. Builds preceded the direct model-error runs because the tests import `dist/`.
+
+Every test command set `PI_CODING_AGENT_DIR="$(mktemp -d)"`; test fixtures used their own disposable profiles and synthetic sessions. The direct model-error and package checks also set `PI_OFFLINE=1`. The root check leaves that variable unset so the local Git-collection update tests can reconcile their served branch.
+
+| Command | Result |
+| --- | --- |
+| `npm --workspace @allenyolk/pi-minimal-display run build` before/after the allowlist edit | exit 0 both times |
+| `cd packages/pi-minimal-display && node --test test/model-errors.test.mjs` before the allowlist edit | 8 tests: 2 passed, 6 failed; exit 1, unfolded native errors instead of model-request summaries |
+| Same model-error command after the allowlist edit | 8/8 passed; exit 0 |
+| `npm --workspace @allenyolk/pi-minimal-display run check` | typecheck clean, 52/52 passed; exit 0 |
+| `npm run check` | all typechecks clean, 296/296 passed: 143 compaction, 63 delete, 52 display, 38 repository integration; exit 0 |
+
+The first root invocation reached repository integration before the command runner's 60-second timeout; the background rerun completed successfully. Git-collection fixtures serve committed `HEAD`; verification of the committed candidate is recorded in the PR.
+
+The package check covers the real bundled CLI with ten reloads, regular/fullscreen first paint, replay/branch/stream/image behavior, native keyboard/mouse expansion, retry success/failure/cancellation and packed-artifact loading without installed peers. Existing behavioral fixtures and expected values needed no changes. Neither model-request nor presentation-method incompatibility diagnostics appeared in the successful check logs. A separate run of the existing bundled-CLI probe captured raw PTY output through ten reloads and asserted `/incompatible/i` was absent (exit 0).
+
+### Not covered
+
+Local checks cover macOS arm64 and Node 24.18.0 only. Linux, Windows, other Node versions, provider-backed conversations and the daily profile were not exercised. No rendering code changed, so `npm run benchmark` was not rerun. No version command or publication was performed; release remains a separate version PR and release workflow.
 
 ## Pi 1.7.0 host
 
@@ -271,4 +337,4 @@ npm run benchmark -- work/upstream-large-session.jsonl
 
 ## Certification limits
 
-Pi 0.85.0, 0.85.1, 0.99.1, 1.1.0, 1.2.0, 1.5.0, 1.5.1 and 1.6.0 are historically tested hosts; Pi 1.5.2 activates on the allowlisted 1.5.1 signatures and Pi 1.6.1 on the allowlisted 1.6.0 signatures without entries of their own, and the current development host that CI re-verifies is 1.7.0. A future Pi version is accepted only while its presentation seam matches an allowlisted tested signature; matching is compatibility evidence, not full release certification. The historical four-job CI matrix (retired-repository run 33959587401) passed on Linux/macOS with Node 22.19.0/24.12.0 at commit `bc3c8b2`; the Pi 0.99.1 release evidence is recorded in issue pi-minimal-display#26. Windows and alternative Pi runtimes are not tested by this candidate. The adapter's per-frame projection rebuild gives up pi-tui 1.6.0's cross-frame line caching and costs about 17% on compact expanded rendering; see the Pi 1.6.0 host section for the measured numbers.
+Pi 0.85.0, 0.85.1, 0.99.1, 1.1.0, 1.2.0, 1.5.0, 1.5.1, 1.6.0 and 1.7.0 are historically tested hosts; Pi 1.5.2 activates on the allowlisted 1.5.1 signatures and Pi 1.6.1 on the allowlisted 1.6.0 signatures without entries of their own, and the current development host that CI re-verifies is 1.8.0. A future Pi version is accepted only while its presentation seam matches an allowlisted tested signature; matching is compatibility evidence, not full release certification. The historical four-job CI matrix (retired-repository run 33959587401) passed on Linux/macOS with Node 22.19.0/24.12.0 at commit `bc3c8b2`; the Pi 0.99.1 release evidence is recorded in issue pi-minimal-display#26. Windows and alternative Pi runtimes are not tested by this candidate. The adapter's per-frame projection rebuild gives up pi-tui 1.6.0's cross-frame line caching and costs about 17% on compact expanded rendering; see the Pi 1.6.0 host section for the measured numbers.
