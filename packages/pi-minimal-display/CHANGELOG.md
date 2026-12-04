@@ -1,5 +1,11 @@
 # @allenyolk/pi-minimal-display
 
+## 0.2.8
+
+### Patch Changes
+
+- 714d782: Accept Pi 1.8.0's tested SDK and bundled-CLI `InteractiveMode.handleEvent` signatures so model-request error folding activates instead of falling back to native model errors.
+
 ## 0.2.7
 
 ### Patch Changes
