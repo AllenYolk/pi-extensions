@@ -1,5 +1,11 @@
 # @allenyolk/pi-minimal-display
 
+## 0.2.9
+
+### Patch Changes
+
+- 9e5f297: Accept Pi 1.11.0's tested SDK and bundled-CLI presentation and retry-event signatures so compact tool cards and model-request errors no longer fall back to native display on that host.
+
 ## 0.2.8
 
 ### Patch Changes
